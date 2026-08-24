@@ -91,7 +91,9 @@ func (t *Tracker) MarkTimeout(baggageID string, timedOut bool) error {
 		baggage.Status = model.StatusEnRoute
 	}
 	baggage.UpdatedAt = t.now().UTC()
-	_ = t.store.SaveBaggage(baggage)
+	if err := t.store.SaveBaggage(baggage); err != nil {
+		return err
+	}
 	return nil
 }
 

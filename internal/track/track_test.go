@@ -80,3 +80,30 @@ func TestTrackerRecordHandoff(t *testing.T) {
 		t.Fatalf("baggage after handoff: %+v", baggage)
 	}
 }
+
+// TestTrackerMarkTimeoutTimeoutWritesManual 超时标记成功时必须落库为 manual。
+func TestTrackerMarkTimeoutTimeoutWritesManual(t *testing.T) {
+	st, _, tracker := newFixture(t)
+	_ = st.SaveBaggage(model.Baggage{ID: "B1", Flight: "CA101", Status: model.StatusEnRoute})
+	if err := tracker.MarkTimeout("B1", true); err != nil {
+		t.Fatal(err)
+	}
+	baggage, err := tracker.Lookup("B1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baggage.Status != model.StatusManual || baggage.RerouteCount != 1 {
+		t.Fatalf("baggage after timeout mark: %+v", baggage)
+	}
+}
+
+// TestTrackerMarkTimeoutStoreFailureReported 标记写回失败必须真实上报，
+// 不能被吞掉后让超时行李仍以在途状态留在系统里。
+func TestTrackerMarkTimeoutStoreFailureReported(t *testing.T) {
+	st, _, tracker := newFixture(t)
+	_ = st.SaveBaggage(model.Baggage{ID: "B1", Flight: "CA101", Status: model.StatusEnRoute})
+	st.SetFailWrites(true)
+	if err := tracker.MarkTimeout("B1", true); err == nil {
+		t.Fatal("store write failure should be reported, got nil")
+	}
+}
