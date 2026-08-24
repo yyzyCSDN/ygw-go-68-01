@@ -176,12 +176,51 @@ func (s *Store) Events() []model.ScanEvent {
 	return append([]model.ScanEvent(nil), s.events...)
 }
 
+// TruncateEvents drops any events beyond keep, used to roll back a partially
+// applied scan commit so a retry does not leave duplicate event entries.
+func (s *Store) TruncateEvents(keep int) {
+	if keep >= len(s.events) {
+		return
+	}
+	if keep <= 0 {
+		s.events = s.events[:0]
+		return
+	}
+	s.events = s.events[:keep]
+}
+
+// EventCount returns the number of recorded scan events.
+func (s *Store) EventCount() int {
+	return len(s.events)
+}
+
 func (s *Store) AppendPosition(baggageID string, event model.ScanEvent) error {
 	if s.failWrites {
 		return model.ErrStoreWrite
 	}
 	s.positions[baggageID] = append(s.positions[baggageID], event)
 	return nil
+}
+
+// TruncatePositions drops any position entries beyond keep, restoring the
+// position history for a bag to an earlier length. It is used to roll back a
+// partially-applied scan commit so a retry starts from a clean state and does
+// not leave duplicate trail entries.
+func (s *Store) TruncatePositions(baggageID string, keep int) {
+	rows := s.positions[baggageID]
+	if keep >= len(rows) {
+		return
+	}
+	if keep <= 0 {
+		s.positions[baggageID] = s.positions[baggageID][:0]
+		return
+	}
+	s.positions[baggageID] = rows[:keep]
+}
+
+// PositionCount returns the number of recorded position entries for a bag.
+func (s *Store) PositionCount(baggageID string) int {
+	return len(s.positions[baggageID])
 }
 
 func (s *Store) Positions(baggageID string) []model.ScanEvent {

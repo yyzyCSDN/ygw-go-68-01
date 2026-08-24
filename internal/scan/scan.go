@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"fmt"
 	"time"
 
 	"baggagesort/internal/dedup"
@@ -28,20 +29,37 @@ type Scanner struct {
 	locates      int
 	locateMisses int
 	free         []*Session
+	maxRetries   int
+	retryDelay   time.Duration
+	sleep        func(time.Duration)
 	now          func() time.Time
 }
 
 func NewScanner(mgr *SessionManager, tracker ScannerTracker, filter *dedup.Filter, readers *ReaderRegistry, readerID string) *Scanner {
 	return &Scanner{
-		mgr:       mgr,
-		tracker:   tracker,
-		filter:    filter,
-		readers:   readers,
-		readerID:  readerID,
-		polls:     0,
-		processed: 0,
-		failed:    0,
-		now:       time.Now,
+		mgr:        mgr,
+		tracker:    tracker,
+		filter:     filter,
+		readers:    readers,
+		readerID:   readerID,
+		polls:      0,
+		processed:  0,
+		failed:     0,
+		maxRetries: 3,
+		retryDelay: 10 * time.Millisecond,
+		sleep:      time.Sleep,
+		now:        time.Now,
+	}
+}
+
+// SetRetryPolicy configures how many times a failed scan commit is retried
+// before the batch is re-queued, and the backoff between attempts. The sleep
+// hook is overridable so tests can drive retries deterministically.
+func (s *Scanner) SetRetryPolicy(maxRetries int, delay time.Duration, sleep func(time.Duration)) {
+	s.maxRetries = maxRetries
+	s.retryDelay = delay
+	if sleep != nil {
+		s.sleep = sleep
 	}
 }
 
@@ -52,6 +70,17 @@ func (s *Scanner) Enqueue(baggageID string) {
 func (s *Scanner) RebuildFrom(pending []string) {
 	s.pending = append([]string(nil), pending...)
 	s.batch = nil
+}
+
+// requeueResults returns baggage that failed to persist back to the pending
+// queue and clears its dedup keys, so the next poll actually re-reads them
+// instead of filtering them as duplicates (which would silently re-drop the
+// position update the retry is meant to land).
+func (s *Scanner) requeueResults(results []model.ScanResult) {
+	for _, result := range results {
+		s.pending = append(s.pending, result.BaggageID)
+		s.filter.ClearBaggage(result.BaggageID)
+	}
 }
 
 func (s *Scanner) PendingCount() int {
@@ -121,9 +150,25 @@ func (s *Scanner) PollOnce() error {
 		return nil
 	}
 	batch := s.BeginBatch()
-	_ = s.Commit(batch, results)
-	s.processed += len(results)
-	return nil
+	// A failed commit means the bag physically passed the reader but its
+	// position never landed. Retry before reporting success so we never claim
+	// progress we didn't persist; if we exhaust retries, re-queue the bags so
+	// the next poll can try again instead of dropping the positions.
+	for attempt := 0; ; attempt++ {
+		err := s.Commit(batch, results)
+		if err == nil {
+			s.processed += len(results)
+			return nil
+		}
+		s.retries++
+		if attempt >= s.maxRetries {
+			s.requeueResults(results)
+			return fmt.Errorf("commit scan batch failed after %d retries: %w", attempt, err)
+		}
+		if s.retryDelay > 0 {
+			s.sleep(s.retryDelay)
+		}
+	}
 }
 
 func (s *Scanner) acquireSession(readerID string) *Session {
