@@ -45,7 +45,8 @@ func (t *Tracker) CommitScanBatch(batch *model.ScanBatch, results []model.ScanRe
 	if batch == nil {
 		return model.ErrStaleBatch
 	}
-	next := cloneBags(batch.Snapshot)
+	batch.Snapshot = cloneBags(t.store.Snapshot().Bags)
+	next := batch.Snapshot
 	for _, result := range results {
 		baggage, ok := next[result.BaggageID]
 		if !ok {
