@@ -1,0 +1,212 @@
+package track
+
+import (
+	"time"
+
+	"baggagesort/internal/model"
+	"baggagesort/internal/sort"
+	"baggagesort/internal/store"
+)
+
+type Tracker struct {
+	store      *store.Store
+	router     *sort.Router
+	seq        int
+	recoveries int
+	now        func() time.Time
+}
+
+func NewTracker(st *store.Store, router *sort.Router) *Tracker {
+	return &Tracker{
+		store:      st,
+		router:     router,
+		recoveries: 0,
+		now:        time.Now,
+	}
+}
+
+func cloneBags(source map[string]model.Baggage) map[string]model.Baggage {
+	out := make(map[string]model.Baggage, len(source))
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
+}
+
+func (t *Tracker) BeginScanBatch() *model.ScanBatch {
+	t.seq++
+	return &model.ScanBatch{
+		ID:       t.seq,
+		Snapshot: cloneBags(t.store.Snapshot().Bags),
+	}
+}
+
+func (t *Tracker) CommitScanBatch(batch *model.ScanBatch, results []model.ScanResult) error {
+	if batch == nil {
+		return model.ErrStaleBatch
+	}
+	next := cloneBags(batch.Snapshot)
+	for _, result := range results {
+		baggage, ok := next[result.BaggageID]
+		if !ok {
+			continue
+		}
+		baggage.Scanned = true
+		baggage.Reader = result.Reader
+		baggage.Position = result.Position
+		baggage.ScannedAt = result.At
+		baggage.UpdatedAt = result.At
+		if baggage.Status == model.StatusChecked || baggage.Status == model.StatusRerouted {
+			baggage.Status = model.StatusEnRoute
+		}
+		next[result.BaggageID] = baggage
+	}
+	for _, baggage := range next {
+		if err := t.store.SaveBaggage(baggage); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *Tracker) MarkTimeout(baggageID string, timedOut bool) error {
+	baggage, err := t.store.LoadBaggage(baggageID)
+	if err != nil {
+		return err
+	}
+	if timedOut {
+		baggage.RerouteCount++
+		baggage.Status = model.StatusManual
+	} else {
+		baggage.Status = model.StatusEnRoute
+	}
+	baggage.UpdatedAt = t.now().UTC()
+	if err := t.store.SaveBaggage(baggage); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (t *Tracker) WritebackState(baggageID string, status model.Status) error {
+	if !status.Valid() {
+		return model.ErrInvalidStatus
+	}
+	baggage, err := t.store.LoadBaggage(baggageID)
+	if err != nil {
+		return err
+	}
+	if status == model.StatusSorting && baggage.Status != model.StatusRerouted {
+		return model.ErrInvalidStatus
+	}
+	if status == model.StatusEnRoute && baggage.Status != model.StatusChecked {
+		return model.ErrInvalidStatus
+	}
+	baggage.Status = status
+	baggage.UpdatedAt = t.now().UTC()
+	if err := t.store.SaveBaggage(baggage); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (t *Tracker) RecordHandoff(baggageIDs []string, version int) error {
+	for _, baggageID := range baggageIDs {
+		baggage, err := t.store.LoadBaggage(baggageID)
+		if err != nil {
+			continue
+		}
+		if baggage.Handoff >= version {
+			continue
+		}
+		baggage.Handoff = version
+		if baggage.Status == model.StatusEnRoute || baggage.Status == model.StatusSorting {
+			baggage.Status = model.StatusDelivered
+		}
+		baggage.UpdatedAt = t.now().UTC()
+		if err := t.store.SaveBaggage(baggage); err != nil {
+			return err
+		}
+		if err := t.store.AppendPosition(baggageID, model.ScanEvent{
+			Reader:  "chute",
+			Baggage: baggageID,
+			At:      t.now().UTC(),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *Tracker) ApplyCarouselChange(flight string) error {
+	entry, err := t.router.RouteEntryFor(flight)
+	if err != nil {
+		return err
+	}
+	current, err := t.store.LoadFlight(flight)
+	if err != nil {
+		return err
+	}
+	current.Carousel = entry.Carousel
+	current.Version = entry.Version
+	if err := t.store.SaveFlight(current); err != nil {
+		return err
+	}
+	for _, baggage := range t.store.AllBaggage() {
+		if baggage.Flight != flight {
+			continue
+		}
+		if baggage.RouteVersion == entry.Version {
+			continue
+		}
+		if _, err := t.restampCarousel(baggage, entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *Tracker) restampCarousel(baggage model.Baggage, entry sort.RouteEntry) (model.Baggage, error) {
+	baggage.Carousel = entry.Carousel
+	baggage.RouteVersion = entry.Version
+	baggage.UpdatedAt = t.now().UTC()
+	if err := t.store.SaveBaggage(baggage); err != nil {
+		return model.Baggage{}, err
+	}
+	return baggage, nil
+}
+
+func (t *Tracker) History(baggageID string) []model.ScanEvent {
+	return t.store.Positions(baggageID)
+}
+
+func (t *Tracker) LastPosition(baggageID string) (model.ScanEvent, bool) {
+	rows := t.store.Positions(baggageID)
+	if len(rows) == 0 {
+		return model.ScanEvent{}, false
+	}
+	return rows[len(rows)-1], true
+}
+
+func (t *Tracker) DeliveredCount() int {
+	count := 0
+	for _, baggage := range t.store.AllBaggage() {
+		if baggage.Status == model.StatusDelivered {
+			count++
+		}
+	}
+	return count
+}
+
+func (t *Tracker) EnRouteCount() int {
+	count := 0
+	for _, baggage := range t.store.AllBaggage() {
+		if baggage.Status == model.StatusEnRoute {
+			count++
+		}
+	}
+	return count
+}
+
+func (t *Tracker) RecoveryCount() int {
+	return t.recoveries
+}
