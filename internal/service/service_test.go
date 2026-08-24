@@ -170,6 +170,33 @@ func TestBaggageQueryFilter(t *testing.T) {
 	}
 }
 
+func TestChangeCarouselRoutesNewBaggage(t *testing.T) {
+	svc := buildService()
+	_ = svc.RegisterFlight(model.Flight{Number: "CA101", Carousel: "T1"})
+
+	early, err := svc.CheckIn("CA101", "B1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if early.Carousel != "T1" {
+		t.Fatalf("early baggage carousel = %q, want T1", early.Carousel)
+	}
+
+	// Change the carousel mid-flight; baggage checked in afterwards must be
+	// routed to the new carousel, not the stale one.
+	if err := svc.ChangeCarousel("CA101", "T2"); err != nil {
+		t.Fatal(err)
+	}
+
+	late, err := svc.CheckIn("CA101", "B2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if late.Carousel != "T2" {
+		t.Fatalf("late baggage carousel = %q, want T2 after carousel change", late.Carousel)
+	}
+}
+
 func TestHistoryAndStats(t *testing.T) {
 	svc := buildService()
 	_ = svc.RegisterFlight(model.Flight{Number: "CA101", Carousel: "T1"})

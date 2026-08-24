@@ -32,6 +32,9 @@ func (r *Router) SetCarousel(flight, carousel string) error {
 	}
 	current.Carousel = carousel
 	r.dir.Register(current)
+	// Keep the route table in sync so RouteFor reflects the new carousel.
+	// Without this, CheckIn keeps routing baggage to the old carousel.
+	r.table.set(flight, carousel)
 	return nil
 }
 
