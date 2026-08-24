@@ -1,6 +1,7 @@
 package track
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -78,5 +79,19 @@ func TestTrackerRecordHandoff(t *testing.T) {
 	}
 	if baggage.Handoff != 3 || baggage.Status != model.StatusDelivered {
 		t.Fatalf("baggage after handoff: %+v", baggage)
+	}
+}
+
+func TestTrackerLookupUnknownBaggage(t *testing.T) {
+	_, _, tracker := newFixture(t)
+	baggage, err := tracker.Lookup("NOPE")
+	if err == nil {
+		t.Fatalf("expected not-found error for unknown baggage, got %+v", baggage)
+	}
+	if baggage != nil {
+		t.Fatalf("expected nil pointer with error, got %+v", baggage)
+	}
+	if !errors.Is(err, model.ErrBaggageNotFound) {
+		t.Fatalf("err = %v, want ErrBaggageNotFound", err)
 	}
 }

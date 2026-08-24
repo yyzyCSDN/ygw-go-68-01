@@ -89,7 +89,14 @@ func (s *Scanner) Locate(baggageID string) (model.ScanResult, error) {
 	if err != nil {
 		return model.ScanResult{}, err
 	}
-	baggage, _ := s.tracker.Lookup(baggageID)
+	baggage, err := s.tracker.Lookup(baggageID)
+	if err != nil {
+		// Unknown tag: surface an explicit not-found result instead of a
+		// zero-ID scan result so the caller can answer with a clear miss.
+		s.locateMisses++
+		return model.ScanResult{}, err
+	}
+	s.locates++
 	return model.ScanResult{
 		BaggageID: baggage.ID,
 		Reader:    reader.ID,
