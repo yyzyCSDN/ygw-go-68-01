@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>机场行李分拣与追踪系统控制台</title>
+<style>
+body { font-family: "Microsoft YaHei", sans-serif; margin: 24px; background: #f5f7fa; color: #22303f; }
+h1 { font-size: 20px; }
+.panel { background: #fff; border: 1px solid #d8dee6; border-radius: 6px; padding: 12px 16px; margin-bottom: 16px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { border: 1px solid #d8dee6; padding: 6px 8px; text-align: left; }
+th { background: #eef2f6; }
+.status { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e7f2ff; }
+</style>
+</head>
+<body>
+<h1>机场行李分拣与追踪系统控制台</h1>
+<div class="panel" id="summary">加载中...</div>
+<div class="panel">
+<h2>行李清单</h2>
+<table>
+<thead><tr><th>行李号</th><th>航班</th><th>转盘</th><th>状态</th><th>位置</th><th>读取点</th></tr></thead>
+<tbody id="bags"></tbody>
+</table>
+</div>
+<div class="panel">
+<h2>最近扫描事件</h2>
+<table>
+<thead><tr><th>时间</th><th>读取点</th><th>行李</th></tr></thead>
+<tbody id="events"></tbody>
+</table>
+</div>
+<script>
+function statusClass(status) {
+  return 'status';
+}
+async function refresh() {
+  const resp = await fetch('/api/console');
+  const data = await resp.json();
+  const summary = document.getElementById('summary');
+  const statusLine = Object.keys(data.ByStatus).map(function (key) {
+    return key + ' ' + data.ByStatus[key];
+  }).join('，');
+  summary.textContent = '航班 ' + data.Flights.length +
+    ' 个，行李 ' + data.Baggage.length +
+    ' 件，待追踪 ' + data.Pending.length +
+    ' 件，重分拣待处理 ' + data.ReroutePending.length +
+    ' 件，人工 ' + data.Manual +
+    ' 件，当前航段 ' + data.Segment +
+    '，滑槽交接清单 ' + data.Handoff.Count +
+    ' 件，状态分布 ' + statusLine +
+    '，更新时间 ' + new Date(data.UpdatedAt).toLocaleString();
+  const bags = document.getElementById('bags');
+  bags.innerHTML = '';
+  for (const bag of data.Baggage) {
+    const row = document.createElement('tr');
+    row.innerHTML = '<td>' + bag.ID + '</td><td>' + bag.Flight + '</td><td>' +
+      bag.Carousel + '</td><td><span class="' + statusClass(bag.Status) + '">' +
+      bag.Status + '</span></td><td>' + bag.Position + '</td><td>' +
+      bag.Reader + '</td>';
+    bags.appendChild(row);
+  }
+  const events = document.getElementById('events');
+  events.innerHTML = '';
+  for (const event of data.Events.slice(-20).reverse()) {
+    const row = document.createElement('tr');
+    row.innerHTML = '<td>' + new Date(event.At).toLocaleString() + '</td><td>' +
+      event.Reader + '</td><td>' + event.Baggage + '</td>';
+    events.appendChild(row);
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
